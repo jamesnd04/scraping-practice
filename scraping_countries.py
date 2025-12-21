@@ -8,6 +8,9 @@ from bs4 import BeautifulSoup
 from openai import OpenAI
 import asyncpg
 
+# graph imports
+from pydantic import BaseModel
+import networkx as nx
 
 
 client = OpenAI()
@@ -57,6 +60,16 @@ async def main():
     split_by_population: list[str] = [chunk for chunk in re.split(r"(?=Population:)", text) if chunk.strip()]
     print("number of chunks: ", len(split_by_population))
     
+    class Triple(BaseModel):
+            subject: str
+            predicate: str
+            object: str
+        
+    class TripleList(BaseModel):
+        triples: list[Triple]
+
+    graph = nx.Graph()
+   
 
     def extract_country_data(chunk: str) -> dict[str, any]:
         try:
@@ -98,10 +111,40 @@ async def main():
         except Exception as e:
             print("error saving entry to database: ", e)
     
+    ## json to knowledge graph
+    def convert_json_to_triplets(json_data: dict[str, any]) -> TripleList:
+    # define relation types
+       relation_types = ["Is Capital Of", "Has Population", "Has Area"]
+
+       triplets: TripleList = TripleList(triples=[])
+       response: TripleList = client.chat.completions.parse(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": "You are a helpful assistant that converts JSON to triplets. Take this JSON and convert it to triplets. The relation types are: " + ", ".join(relation_types)},
+                {"role": "user", "content": json.dumps(json_data)}
+            ],
+            response_format=TripleList
+        ).choices[0].message.parsed
+
+       triplets.triples.extend(response.triples)
+       print("triplets: ", triplets)
+       return triplets
+    
+    def add_triplets_to_graph(triplets: TripleList) -> None:
+        for triplet in triplets.triples:
+            print("triplet: ", triplet)
+            graph.add_node(triplet.subject, type=triplet.subject, name=triplet.subject)
+            graph.add_node(triplet.object, type=triplet.object, name=triplet.object)
+            graph.add_edge(triplet.subject, triplet.object, type=triplet.predicate, name=triplet.predicate)
+
+
     async def worker(queue: asyncio.Queue):
         while chunk := await queue.get():
             entry = extract_country_data(chunk)
             await save_entry_to_database(entry)
+            triplets = convert_json_to_triplets(entry)
+            add_triplets_to_graph(triplets)
+            print("andorra graph neighbors: ", graph.adjacency())
             queue.task_done()
 
     queue = asyncio.Queue()
@@ -117,7 +160,14 @@ async def main():
 
     print("database info: ", await pool.fetch("SELECT * FROM countries"))
     await pool.close()
-   
+
+    
+
+    
+
+
+    
+
 
     
     
